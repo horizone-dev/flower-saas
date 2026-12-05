@@ -21,10 +21,13 @@
 # A scan with no effective rules is not a scan. gitleaks v8.24.3 accepts a config that defines no rules (empty, comments only, title only,
 # allowlist without `[extend] useDefault = true`) and a config whose allowlist covers everything or whose `disabledRules` removes the rules, scans the
 # whole range and prints "no leaks found" with exit 0. So before the range is scanned, the SAME scanner with the SAME config must detect a canary: a
-# disposable file holding a fake GitHub token and a fake private key, assembled at run time from fragments (no secret-shaped literal lives here, and
-# no config can be tuned to a fixed string). Exit code 2 and both rule ids (github-pat, private-key) are required; anything else fails the job.
-# This proves the config is not blind. It does not judge a config that detects the canary but exempts something else on purpose: allowlist entries
-# stay a matter for the security review of any change to .gitleaks.toml.
+# disposable file holding a fake GitHub token, a fake private key and a fake generic API key, assembled at run time from fragments (no secret-shaped
+# literal lives here, and no config can be tuned to a fixed string). Exit code 2 and all three rule ids (github-pat, private-key, generic-api-key)
+# are required; anything else fails the job. This proves the config is not blind. It does not judge a config that detects the canary but exempts
+# something else on purpose: allowlist entries stay a matter for the security review of any change to .gitleaks.toml.
+# Merge commits: gitleaks prints no patch for a merge, so the content a merge commit adds by itself (a conflict resolution, an edit made while
+# merging) is verified separately (section 6): it must equal git's automatic merge of the two parents, or that difference is scanned too.
+# Every scanner container runs with --network none.
 # Exit codes: 0 whole range scanned and clean, 1 anything that stops us proving that, 2 leaks found.
 # Needs: bash, git, and docker (unless GITLEAKS_BIN is set). Run from inside the clone being scanned (CI: fetch-depth 0).
 
@@ -124,18 +127,29 @@ rand_alnum() { # rand_alnum N: N random [A-Za-z0-9] characters, at least 12 dist
 PAT_TAIL="$(rand_alnum 36)" || fail "cannot generate the canary (no usable random source)"
 KEY_ROW1="$(rand_alnum 64)" || fail "cannot generate the canary (no usable random source)"
 KEY_ROW2="$(rand_alnum 64)" || fail "cannot generate the canary (no usable random source)"
+GENERIC_VALS=()
+for _ in 1 2 3 4; do GENERIC_VALS+=("$(rand_alnum 32)") || fail "cannot generate the canary (no usable random source)"; done
 {
   printf '%s%s%s\n' 'gh' 'p_' "$PAT_TAIL"
   printf '%s%s\n' '-----BEGIN RSA PRIV' 'ATE KEY-----'
   printf '%s\n%s\n' "$KEY_ROW1" "$KEY_ROW2"
   printf '%s%s\n' '-----END RSA PRIV' 'ATE KEY-----'
+  # G1: the default generic-api-key rule is the one most hand-written secrets hit (and the rule PR #47's two exceptions attach to). Without it in
+  # the canary, a config that disabled or neutralised ONLY generic-api-key would still pass this check while the scan missed every such secret.
+  # Four independent values under four keywords: the rule's built-in stopword filter skips a random value now and then (measured: 2 of 400), and
+  # one miss must not fail a working config. A disabled or neutralised rule misses all four, so it is still refused.
+  printf '%s%s = "%s"\n' 'ap' 'i_key' "${GENERIC_VALS[0]}"
+  printf '%s%s = "%s"\n' 'acc' 'ess_token' "${GENERIC_VALS[1]}"
+  printf '%s%s = "%s"\n' 'cli' 'ent_secret' "${GENERIC_VALS[2]}"
+  printf '%s%s = "%s"\n' 'au' 'th_token' "${GENERIC_VALS[3]}"
 } > "$CANARY_DIR/canary.txt" || fail "cannot write the canary file"
 
+# G3: the scanner never needs the network (it reads a mounted directory or a mounted git store), so every container runs with --network none.
 if [ -n "${GITLEAKS_BIN:-}" ]; then
   "$GITLEAKS_BIN" dir "$(hostpath "$CANARY_DIR")" --config "$CONFIG" --no-banner --redact -v --exit-code 2 > "$CANARY_OUT" 2>&1
   CRC=$?
 else
-  docker run --rm \
+  docker run --rm --network none \
     -v "$(hostpath "$CANARY_DIR"):/canary:ro" \
     -v "$(hostpath "$CONFIG"):/cfg/gitleaks.toml:ro" \
     "$IMAGE" dir /canary --config /cfg/gitleaks.toml --no-banner --redact -v --exit-code 2 > "$CANARY_OUT" 2>&1
@@ -144,30 +158,34 @@ fi
 sed -i 's/\x1b\[[0-9;]*[A-Za-z]//g' "$CANARY_OUT"
 case "$CRC" in
   2) ;;
-  0) fail "this config detects nothing in a file that holds a fake GitHub token and a fake private key: it defines no effective detection rules (rule-less, allowlisting everything, or its rules disabled). An empty scan is not a pass, so the range was not scanned" ;;
+  0) fail "this config detects nothing in a file that holds a fake GitHub token, a fake private key and a fake generic API key: it defines no effective detection rules (rule-less, allowlisting everything, or its rules disabled). An empty scan is not a pass, so the range was not scanned" ;;
   *) fail "the scanner could not use this config (exit code ${CRC}): $(grep -E 'FTL|ERR' "$CANARY_OUT" | tail -2 | tr '\n' ' ')" ;;
 esac
-for CANARY_RULE in github-pat private-key; do
+for CANARY_RULE in github-pat private-key generic-api-key; do
   grep -Eq "^RuleID:[[:space:]]+${CANARY_RULE}[[:space:]]*\$" "$CANARY_OUT" ||
     fail "this config does not detect the canary for rule '${CANARY_RULE}' (rules that fired: $(grep -E '^RuleID:' "$CANARY_OUT" | awk '{print $2}' | sort -u | tr '\n' ' ')): a default rule is disabled or neutralised, so the range was not scanned"
 done
 CANARY_PROVED=1
-say "config check: '${CONFIG##*/}' detects the canary secrets (github-pat, private-key): the rule set is effective"
+say "config check: '${CONFIG##*/}' detects the canary secrets (github-pat, private-key, generic-api-key): the rule set is effective"
 
-if [ -n "${GITLEAKS_BIN:-}" ]; then
-  "$GITLEAKS_BIN" git "$TOP" --config "$CONFIG" --log-opts="$RANGE" --no-banner --redact -v --exit-code 2 2>&1 | tee "$OUTFILE"
-  RC="${PIPESTATUS[0]}"
-else
-  docker run --rm \
-    -v "$(hostpath "$COMMON_GIT"):/g:ro" \
-    -v "$(hostpath "$CONFIG"):/cfg/gitleaks.toml:ro" \
-    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
-    "$IMAGE" git /g --config /cfg/gitleaks.toml --log-opts="$RANGE" --no-banner --redact -v --exit-code 2 2>&1 | tee "$OUTFILE"
-  RC="${PIPESTATUS[0]}"
-fi
+scan_log() { # scan_log LOG-OPTS: run the scanner over a git log range into $OUTFILE; sets RC (scanner exit code) and REPORTED (its commit count)
+  if [ -n "${GITLEAKS_BIN:-}" ]; then
+    "$GITLEAKS_BIN" git "$TOP" --config "$CONFIG" --log-opts="$1" --no-banner --redact -v --exit-code 2 2>&1 | tee "$OUTFILE"
+    RC="${PIPESTATUS[0]}"
+  else
+    docker run --rm --network none \
+      -v "$(hostpath "$COMMON_GIT"):/g:ro" \
+      -v "$(hostpath "$CONFIG"):/cfg/gitleaks.toml:ro" \
+      -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+      "$IMAGE" git /g --config /cfg/gitleaks.toml --log-opts="$1" --no-banner --redact -v --exit-code 2 2>&1 | tee "$OUTFILE"
+    RC="${PIPESTATUS[0]}"
+  fi
+  REPORTED="$(sed 's/\x1b\[[0-9;]*[A-Za-z]//g' "$OUTFILE" | grep -Eo '[0-9]+ commits? scanned' | tail -1 | grep -Eo '^[0-9]+')"
+}
+
+scan_log "$RANGE"
 
 # ---- 5. judge the result ---------------------------------------------------------------------------------------------------------------------
-REPORTED="$(sed 's/\x1b\[[0-9;]*[A-Za-z]//g' "$OUTFILE" | grep -Eo '[0-9]+ commits? scanned' | tail -1 | grep -Eo '^[0-9]+')"
 if [ -n "$REPORTED" ]; then say "gitleaks reported ${REPORTED} commits scanned (exit code ${RC})"; fi
 
 if [ "$RC" -eq 2 ]; then
@@ -178,7 +196,59 @@ fi
 [ -n "$REPORTED" ] || fail "the scanner exited 0 but printed no commit count, so the scanned range cannot be verified"
 [ "$REPORTED" -ge 1 ] || fail "the scanner exited 0 but scanned 0 commits: an empty scan is not a pass"
 [ "$REPORTED" = "$SCANNABLE" ] || fail "the scanner covered ${REPORTED} commits but ${SCANNABLE} are in ${RANGE}: a partial scan is not a pass"
+MAIN_REPORTED="$REPORTED"
+
+# ---- 6. merge commits: content a merge adds on top of its parents (G2) -----------------------------------------------------------------------
+# gitleaks reads `git log -p`, which prints no patch for a merge commit, so the scan above never sees what a merge commit itself introduces: a
+# conflict resolution, or an edit made while merging. For every merge in the range, git recomputes the automatic merge of its two parents
+# (`git merge-tree --write-tree`, the same ort machinery `git merge` uses). If the merge commit's tree IS that automatic result, the merge adds
+# nothing of its own and every line in it comes from a parent. Otherwise exactly the difference (automatic result -> recorded merge tree) is
+# materialised as one unreferenced synthetic commit whose parent holds the automatic result, and scanned with the same scanner and config, so
+# path-scoped allowlists apply as usual. Anything that cannot be verified fails the job: octopus merges, a git without `merge-tree --write-tree`,
+# an unreadable merge, a scan error or a partial scan.
+MERGES="$(git rev-list --merges "$RANGE")" || fail "git could not list the merge commits in ${RANGE}"
+NMERGES=0
+NCLEAN=0
+NCONTENT=0
+if [ -n "$MERGES" ]; then
+  git merge-tree --write-tree "$HEAD" "$HEAD" > /dev/null 2>&1 ||
+    fail "this git cannot recompute a merge (git merge-tree --write-tree needs git >= 2.38), so the merge commits in ${RANGE} cannot be verified"
+fi
+SYN_ENV=(GIT_AUTHOR_NAME=gitleaks-scan GIT_AUTHOR_EMAIL=gitleaks-scan@invalid GIT_AUTHOR_DATE='@0 +0000'
+  GIT_COMMITTER_NAME=gitleaks-scan GIT_COMMITTER_EMAIL=gitleaks-scan@invalid GIT_COMMITTER_DATE='@0 +0000')
+for MERGE in $MERGES; do
+  NMERGES=$((NMERGES + 1))
+  read -r -a PARENTS <<< "$(git rev-list --parents -n 1 "$MERGE" | cut -d' ' -f2-)"
+  [ "${#PARENTS[@]}" -eq 2 ] ||
+    fail "merge commit ${MERGE} has ${#PARENTS[@]} parents: only two-parent merges can be verified, so the content it adds cannot be proven clean"
+  AUTO_OUT="$(git merge-tree --write-tree --no-messages "${PARENTS[0]}" "${PARENTS[1]}" 2> /dev/null)"
+  MRC=$?
+  [ "$MRC" -le 1 ] || fail "git could not recompute merge commit ${MERGE} (git merge-tree exit code ${MRC}), so the content it adds cannot be verified"
+  AUTO_TREE="$(printf '%s\n' "$AUTO_OUT" | head -1)"
+  [[ "$AUTO_TREE" =~ $SHA_RE ]] || fail "git merge-tree printed no tree for merge commit ${MERGE}, so the content it adds cannot be verified"
+  MERGE_TREE="$(git rev-parse "${MERGE}^{tree}")" || fail "cannot read the tree of merge commit ${MERGE}"
+  if [ "$MRC" -eq 0 ] && [ "$AUTO_TREE" = "$MERGE_TREE" ]; then
+    NCLEAN=$((NCLEAN + 1))
+    continue
+  fi
+  AUTO_COMMIT="$(env "${SYN_ENV[@]}" git commit-tree "$AUTO_TREE" -m "gitleaks-scan: automatic merge of the parents of ${MERGE}")" ||
+    fail "cannot materialise the automatic merge of ${MERGE}"
+  CONTENT_COMMIT="$(env "${SYN_ENV[@]}" git commit-tree "$MERGE_TREE" -p "$AUTO_COMMIT" -m "gitleaks-scan: content merge ${MERGE} adds")" ||
+    fail "cannot materialise the content of merge commit ${MERGE}"
+  say "merge ${MERGE} adds content of its own ($([ "$MRC" -eq 1 ] && echo 'a conflict resolution' || echo 'edits beyond the automatic merge')): scanning it as ${CONTENT_COMMIT}"
+  scan_log "${AUTO_COMMIT}..${CONTENT_COMMIT}"
+  if [ "$RC" -eq 2 ]; then
+    say "LEAKS FOUND in the content that merge commit ${MERGE} adds (reported as commit ${CONTENT_COMMIT}): the job fails. Rotate any real credential."
+    exit 2
+  fi
+  [ "$RC" -eq 0 ] || fail "the scanner exited with code ${RC} on the content of merge commit ${MERGE} (an error, not a verdict)"
+  [ "${REPORTED:-}" = 1 ] || fail "the scanner covered '${REPORTED:-none}' commits of the content of merge commit ${MERGE}, expected exactly 1: a partial scan is not a pass"
+  NCONTENT=$((NCONTENT + 1))
+done
+[ $((NCLEAN + NCONTENT)) -eq "$NMERGES" ] || fail "internal error: ${NMERGES} merge commits, but only $((NCLEAN + NCONTENT)) were verified"
+[ "$NMERGES" -eq $((TOTAL - NONMERGE)) ] || fail "internal error: ${NMERGES} merge commits listed but ${RANGE} holds $((TOTAL - NONMERGE))"
+
 # defence in depth: a later edit that moves or drops the config proof must not be able to turn a rule-less scan into a pass
 [ "${CANARY_PROVED:-0}" = 1 ] || fail "internal error: reached the success path without proving that the config has effective detection rules"
-say "OK: scanned ${REPORTED} of ${SCANNABLE} scannable commits in ${RANGE} (${TOTAL} total, ${NONMERGE} non-merge); no leaks found"
+say "OK: scanned ${MAIN_REPORTED} of ${SCANNABLE} scannable commits in ${RANGE} (${TOTAL} total, ${NONMERGE} non-merge); ${NMERGES} merge commits verified (${NCLEAN} add nothing beyond the automatic merge, ${NCONTENT} add content that was scanned); no leaks found"
 exit 0

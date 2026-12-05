@@ -32,12 +32,18 @@ RC=""
 SCANNED=""
 info() { echo "exit=${RC:-?} scanned=${SCANNED:-n/a}"; }
 ok() { echo "  PASS  $1  [$(info)]"; PASS=$((PASS + 1)); }
-bad() { echo "  FAIL  $1  [$(info)]"; FAIL=$((FAIL + 1)); }
+bad() {
+  echo "  FAIL  $1  [$(info)]"
+  FAIL=$((FAIL + 1))
+  if [ -n "${GATE_TEST_DEBUG:-}" ] && [ -f "$OUT" ]; then sed 's/^/        | /' "$OUT" | tail -8; fi # GATE_TEST_DEBUG=1: show the gate's last lines
+}
 # chk NAME 'condition': the condition runs in a subshell, so a failing command inside it fails that check only
 chk() { if (eval "$2"); then ok "$1"; else bad "$1"; fi; }
 has() { grep -qF -- "$1" "$OUT"; }
 
 hp() { if command -v cygpath > /dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+# a directory for a PATH entry: PATH is colon-separated, so a Windows-mixed path (C:/...) would split at the drive colon; use the POSIX form there
+pp() { if command -v cygpath > /dev/null 2>&1; then cygpath -u "$1"; else printf '%s' "$1"; fi; }
 
 # ---- disposable repositories with deterministic, strictly increasing commit times ------------------------------------------------------------
 TS=1700000000
@@ -98,7 +104,7 @@ sut_pr() { sut "$1" EVENT_NAME=pull_request PR_BASE_SHA="$2" PR_HEAD_SHA="$3" PR
 sut_push() { sut "$1" EVENT_NAME=push PUSH_BEFORE="$2" PUSH_AFTER="$3"; }
 
 raw_gitleaks() { # raw_gitleaks REPO LOG-OPTS -> RAW_RC, RAW_COUNT
-  docker run --rm -v "$(hp "$1"):/repo:ro" -v "$(hp "$CONFIG"):/cfg/gitleaks.toml:ro" -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory \
+  docker run --rm --network none -v "$(hp "$1"):/repo:ro" -v "$(hp "$CONFIG"):/cfg/gitleaks.toml:ro" -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory \
     -e GIT_CONFIG_VALUE_0=/repo "$IMG" git /repo --config /cfg/gitleaks.toml --log-opts="$2" --no-banner --redact --exit-code 2 > "$WORK/raw.out" 2>&1
   RAW_RC=$?
   sed -i 's/\x1b\[[0-9;]*[A-Za-z]//g' "$WORK/raw.out"
@@ -140,7 +146,7 @@ build_heavy() {
 
 # ---- the config guard (section 10): a scan with no effective detection rules must never be a pass ----------------------------------------------
 # What a stub scanner prints when the gate asks it to scan the canary (`dir ...`): what the real v8.24.3 prints for a config that works.
-CANARY_STUB_PRELUDE='[ "$1" = dir ] && { echo "RuleID:      github-pat"; echo "RuleID:      private-key"; echo "WRN leaks found: 2"; exit 2; }'
+CANARY_STUB_PRELUDE='[ "$1" = dir ] && { echo "RuleID:      github-pat"; echo "RuleID:      private-key"; echo "RuleID:      generic-api-key"; echo "WRN leaks found: 3"; exit 2; }'
 
 cfgfile() { # cfgfile NAME < config text  -> prints the path of the config file it wrote (never inside the repository under test)
   mkdir -p "$WORK/cfg"
@@ -248,7 +254,15 @@ useDefault = true
 disabledRules = ["github-pat", "private-key"]
 EOF
   )"
-  bad_cfg "default rules with the canary rules disabled" "$F" "detects nothing"
+  bad_cfg "default rules with the github-pat and private-key canary rules disabled (generic-api-key still fires)" "$F" "does not detect the canary for rule 'github-pat'"
+  F="$(
+    cfgfile disabled-all-three << 'EOF'
+[extend]
+useDefault = true
+disabledRules = ["github-pat", "private-key", "generic-api-key"]
+EOF
+  )"
+  bad_cfg "default rules with ALL THREE canary rules disabled" "$F" "detects nothing"
   F="$(
     cfgfile disabled-one << 'EOF'
 [extend]
@@ -257,6 +271,29 @@ disabledRules = ["private-key"]
 EOF
   )"
   bad_cfg "default rules with ONE canary rule (private-key) disabled" "$F" "does not detect the canary for rule 'private-key'"
+  # G1: generic-api-key is proven too. Disabling or neutralising ONLY that rule (github-pat and private-key still work) must be refused.
+  F="$(
+    cfgfile disabled-generic << 'EOF'
+[extend]
+useDefault = true
+disabledRules = ["generic-api-key"]
+EOF
+  )"
+  bad_cfg "G1: default rules with ONLY generic-api-key disabled (github-pat and private-key still fire)" "$F" "does not detect the canary for rule 'generic-api-key'"
+  F="$(
+    cfgfile neutralised-generic << 'EOF'
+[extend]
+useDefault = true
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+description = "a rule-scoped allowlist that matches every generic-api-key finding"
+regexes = ['''.*''']
+EOF
+  )"
+  bad_cfg "G1: generic-api-key kept but neutralised by a rule-scoped allowlist matching everything" "$F" "does not detect the canary for rule 'generic-api-key'"
+  raw_with_cfg "$R" "$PB..$PH" "$F"
+  chk "G1 witness: that neutralised config still reports the planted AWS-shaped key (the gap was invisible to an AWS-only control)" '[ "$RAW_RC" -eq 2 ]'
   F="$(
     cfgfile custom-only << 'EOF'
 [[rules]]
@@ -314,6 +351,9 @@ EOF
   gstub g-one-rule '[ "$1" = dir ] && { echo "RuleID:      github-pat"; echo "WRN leaks found: 1"; exit 2; }; echo "INF 2 commits scanned."; exit 0'
   sut "$S" EVENT_NAME=pull_request PR_BASE_SHA="$CB" PR_HEAD_SHA="$CH" PR_COMMITS=2 GITLEAKS_BIN="$WORK/g-one-rule.sh"
   chk "a scanner whose canary run fires only github-pat: exit 1, reason names the missing rule 'private-key'" '[ $RC -eq 1 ] && has "rule '"'"'private-key'"'"'" && ! has "gitleaks-scan: OK"'
+  gstub g-two-rules '[ "$1" = dir ] && { echo "RuleID:      github-pat"; echo "RuleID:      private-key"; echo "WRN leaks found: 2"; exit 2; }; echo "INF 2 commits scanned."; exit 0'
+  sut "$S" EVENT_NAME=pull_request PR_BASE_SHA="$CB" PR_HEAD_SHA="$CH" PR_COMMITS=2 GITLEAKS_BIN="$WORK/g-two-rules.sh"
+  chk "G1: a scanner whose canary run fires github-pat and private-key but NOT generic-api-key: exit 1, reason names 'generic-api-key'" '[ $RC -eq 1 ] && has "rule '"'"'generic-api-key'"'"'" && ! has "gitleaks-scan: OK"'
   gstub g-exit2-no-rules '[ "$1" = dir ] && { echo "WRN leaks found: 1"; exit 2; }; echo "INF 2 commits scanned."; exit 0'
   sut "$S" EVENT_NAME=pull_request PR_BASE_SHA="$CB" PR_HEAD_SHA="$CH" PR_COMMITS=2 GITLEAKS_BIN="$WORK/g-exit2-no-rules.sh"
   chk "a scanner that exits 2 on the canary but names no rule (a crash, not a detection): exit 1, not accepted" '[ $RC -eq 1 ] && has "does not detect the canary for rule" && ! has "gitleaks-scan: OK"'
@@ -322,7 +362,202 @@ EOF
   chk "a scanner that errors on the canary (exit 1): exit 1, reason 'could not use this config'" '[ $RC -eq 1 ] && has "could not use this config" && ! has "gitleaks-scan: OK"'
   gstub g-works "$CANARY_STUB_PRELUDE"'; echo "INF 2 commits scanned."; echo "INF no leaks found"; exit 0'
   sut "$S" EVENT_NAME=pull_request PR_BASE_SHA="$CB" PR_HEAD_SHA="$CH" PR_COMMITS=2 GITLEAKS_BIN="$WORK/g-works.sh"
-  chk "control: a scanner that detects both canary rules and then scans the full range clean: exit 0" '[ $RC -eq 0 ] && [ "$SCANNED" = 2 ] && has "config check:"'
+  chk "control: a scanner that detects all three canary rules and then scans the full range clean: exit 0" '[ $RC -eq 0 ] && [ "$SCANNED" = 2 ] && has "config check:"'
+}
+
+# ---- 11. merge commits (G2): what a merge commit adds by itself is verified ---------------------------------------------------------------------
+mgx() { # mgx REPO BRANCH FILE CONTENT MESSAGE: a REAL two-parent merge that also adds FILE (content made while merging, no conflict)
+  tick
+  GIT_AUTHOR_DATE="@$TS +0000" GIT_COMMITTER_DATE="@$TS +0000" git -C "$1" merge -q --no-ff --no-commit "$2" > /dev/null 2>&1
+  mkdir -p "$1/$(dirname "$3")"
+  printf '%s\n' "$4" > "$1/$3"
+  git -C "$1" add -- "$3"
+  GIT_AUTHOR_DATE="@$TS +0000" GIT_COMMITTER_DATE="@$TS +0000" git -C "$1" commit -q -m "$5"
+}
+mgc() { # mgc REPO BRANCH FILE RESOLUTION MESSAGE: a REAL two-parent merge with a CONFLICT in FILE, resolved as RESOLUTION
+  tick
+  GIT_AUTHOR_DATE="@$TS +0000" GIT_COMMITTER_DATE="@$TS +0000" git -C "$1" merge -q --no-ff --no-commit "$2" > /dev/null 2>&1
+  printf '%s\n' "$4" > "$1/$3"
+  git -C "$1" add -- "$3"
+  GIT_AUTHOR_DATE="@$TS +0000" GIT_COMMITTER_DATE="@$TS +0000" git -C "$1" commit -q -m "$5"
+}
+parents_of() { git -C "$1" rev-list --parents -n 1 "$2" | awk '{print NF-1}'; }
+side_repo() { # side_repo NAME: base commit B, a side branch with one clean commit, one commit on main; sets R and B
+  R="$(mk "$1")"
+  cm "$R" README.md "base" "chore: base"
+  cm "$R" src/shared.conf "mode = base" "chore: shared file"
+  B="$(head_of "$R")"
+  git -C "$R" switch -q -c side
+  cm "$R" src/side.md "side work" "docs: side work"
+  git -C "$R" switch -q main
+  cm "$R" src/main.md "main work" "docs: main work"
+}
+conflict_repo() { # conflict_repo NAME: like side_repo, but side and main both change src/shared.conf, so merging conflicts; sets R and B
+  side_repo "$1"
+  git -C "$R" switch -q side
+  cm "$R" src/shared.conf "mode = side" "chore: side changes shared"
+  git -C "$R" switch -q main
+  cm "$R" src/shared.conf "mode = main" "chore: main changes shared"
+}
+
+section_merges() {
+  local H T N C S HELP
+  echo "== 11. merge commits (G2): content a merge commit adds by itself is verified, never silently skipped"
+  side_repo m-clean
+  mg "$R" side "chore: clean merge"
+  H="$(head_of "$R")"
+  T="$(total "$R" "$B" "$H")"
+  sut_pr "$R" "$B" "$H" "$T"
+  chk "control: a clean two-parent merge (no content of its own): exit 0, verified as adding nothing, no false failure" '[ $RC -eq 0 ] && [ "$(parents_of "$R" "$H")" = 2 ] && has "1 merge commits verified (1 add nothing beyond the automatic merge, 0 add content"'
+  sut_push "$R" "$B" "$H"
+  chk "control: the same clean merge as a push event: exit 0" '[ $RC -eq 0 ] && has "1 merge commits verified (1 add nothing"'
+
+  side_repo m-extra
+  mgx "$R" side src/notes.md "harmless note" "chore: merge, adding a note while merging"
+  H="$(head_of "$R")"
+  sut_pr "$R" "$B" "$H" "$(total "$R" "$B" "$H")"
+  chk "a real merge that adds a HARMLESS file of its own: exit 0, its content scanned (1 content merge), no false failure" '[ $RC -eq 0 ] && [ "$(parents_of "$R" "$H")" = 2 ] && has "adds content of its own (edits beyond the automatic merge)" && has "0 add nothing beyond the automatic merge, 1 add content that was scanned"'
+
+  side_repo m-secret
+  S="$(fake_secret)"
+  mgx "$R" side src/creds.conf "aws_access_key_id = $S" "chore: merge, with a key added only in the merge commit"
+  H="$(head_of "$R")"
+  T="$(total "$R" "$B" "$H")"
+  N="$(ncm "$R" "$B" "$H")"
+  chk "fixture check: the secret file exists ONLY in the merge commit (no non-merge commit touches it)" '[ "$(git -C "$R" log --no-merges --format=%H "$B..$H" -- src/creds.conf | wc -l)" -eq 0 ] && [ "$(parents_of "$R" "$H")" = 2 ]'
+  raw_gitleaks "$R" "$B..$H"
+  chk "G2 defect witness: the pinned scanner alone over $B..HEAD does NOT report the secret added only in the merge (exit $RAW_RC, scanned $RAW_COUNT)" '[ "$RAW_RC" -eq 0 ]'
+  sut_pr "$R" "$B" "$H" "$T"
+  chk "G2: a secret added ONLY inside a real merge commit is detected: exit 2, 'LEAKS FOUND in the content that merge commit'" '[ $RC -eq 2 ] && has "LEAKS FOUND in the content that merge commit" && ! has "gitleaks-scan: OK"'
+  chk "G2: ... and the planted value is never printed (redacted)" '! grep -qF -- "$S" "$OUT"'
+  sut_push "$R" "$B" "$H"
+  chk "G2: the same merge as a push event: exit 2" '[ $RC -eq 2 ] && has "LEAKS FOUND in the content that merge commit"'
+
+  conflict_repo m-conflict-clean
+  mgc "$R" side src/shared.conf "mode = merged" "chore: merge, resolving the conflict"
+  H="$(head_of "$R")"
+  sut_pr "$R" "$B" "$H" "$(total "$R" "$B" "$H")"
+  chk "a conflict resolved with harmless content: exit 0, scanned as a conflict resolution, no false failure" '[ $RC -eq 0 ] && [ "$(parents_of "$R" "$H")" = 2 ] && has "adds content of its own (a conflict resolution)" && has "1 add content that was scanned"'
+
+  conflict_repo m-conflict-secret
+  mgc "$R" side src/shared.conf "aws_access_key_id = $(fake_secret)" "chore: merge, resolving the conflict with a key"
+  H="$(head_of "$R")"
+  raw_gitleaks "$R" "$B..$H"
+  chk "G2 defect witness: the pinned scanner alone misses a secret written in a CONFLICT RESOLUTION (exit $RAW_RC)" '[ "$RAW_RC" -eq 0 ]'
+  sut_pr "$R" "$B" "$H" "$(total "$R" "$B" "$H")"
+  chk "G2: a secret written in a conflict resolution is detected: exit 2" '[ $RC -eq 2 ] && has "LEAKS FOUND in the content that merge commit"'
+
+  side_repo m-allowlisted
+  mgx "$R" side src/pay.test.ts "const k = '$(fake_secret)'" "test: merge, adding a fake key in a test file"
+  H="$(head_of "$R")"
+  sut_pr "$R" "$B" "$H" "$(total "$R" "$B" "$H")"
+  chk "G2: path-scoped allowlists still apply to merge content (a fake key in a *.test.ts added in the merge): exit 0, content scanned" '[ $RC -eq 0 ] && has "1 add content that was scanned"'
+
+  # the shape GitHub's "Update branch" produces: the base merged INTO the pull request branch, nothing added
+  R="$(mk m-update-branch)"
+  cm "$R" README.md "base" "chore: base"
+  local PRB
+  git -C "$R" switch -q -c pr
+  cm "$R" src/pr.md "pr work" "docs: pr work"
+  git -C "$R" switch -q main
+  cm "$R" src/main2.md "main moved on" "docs: main moved on"
+  B="$(head_of "$R")"
+  git -C "$R" switch -q pr
+  mg "$R" main "Merge branch 'main' into pr"
+  H="$(head_of "$R")"
+  sut_pr "$R" "$B" "$H" "$(total "$R" "$B" "$H")"
+  chk "control: the 'Update branch' shape (base merged into the PR, nothing added): exit 0, verified clean" '[ $RC -eq 0 ] && has "1 merge commits verified (1 add nothing"'
+
+  R="$(mk m-heavy)"
+  build_heavy "$R" 6 2 0 0
+  sut_pr "$R" "$BASE" "$HEAD" "$(total "$R" "$BASE" "$HEAD")"
+  chk "control: a merge-heavy PR (6 clean side-branch merges): exit 0, all 6 merges verified as adding nothing" '[ $RC -eq 0 ] && has "6 merge commits verified (6 add nothing beyond the automatic merge, 0 add content"'
+
+  R="$(mk m-octopus)"
+  cm "$R" README.md "base" "chore: base"
+  B="$(head_of "$R")"
+  git -C "$R" switch -q -c s1
+  cm "$R" src/s1.md "s1" "docs: s1"
+  git -C "$R" switch -q -c s2 "$B"
+  cm "$R" src/s2.md "s2" "docs: s2"
+  git -C "$R" switch -q main
+  cm "$R" src/m.md "m" "docs: m"
+  tick
+  GIT_AUTHOR_DATE="@$TS +0000" GIT_COMMITTER_DATE="@$TS +0000" git -C "$R" merge -q --no-ff -m "chore: octopus" s1 s2
+  H="$(head_of "$R")"
+  sut_pr "$R" "$B" "$H" "$(total "$R" "$B" "$H")"
+  chk "an OCTOPUS merge (3 parents) cannot be verified: exit 1, reason 'only two-parent merges can be verified', never OK" '[ "$(parents_of "$R" "$H")" = 3 ] && [ $RC -eq 1 ] && has "only two-parent merges can be verified" && ! has "gitleaks-scan: OK"'
+
+  # a git whose merge-tree cannot recompute merges: the merges are unverifiable, so the job fails (never a skip)
+  side_repo m-no-merge-tree
+  mg "$R" side "chore: clean merge"
+  H="$(head_of "$R")"
+  mkdir -p "$WORK/oldgit"
+  HELP="$(command -v git)"
+  printf '#!/bin/sh\n[ "$1" = merge-tree ] && { echo "usage: git merge-tree <base> <b1> <b2>" >&2; exit 129; }\nexec "%s" "$@"\n' "$HELP" > "$WORK/oldgit/git"
+  chmod +x "$WORK/oldgit/git"
+  sut "$R" EVENT_NAME=pull_request PR_BASE_SHA="$B" PR_HEAD_SHA="$H" PR_COMMITS="$(total "$R" "$B" "$H")" PATH="$(pp "$WORK/oldgit"):$PATH"
+  chk "a git without 'merge-tree --write-tree' and a merge in range: exit 1, reason 'cannot recompute a merge', never OK" '[ $RC -eq 1 ] && has "cannot recompute a merge" && ! has "gitleaks-scan: OK"'
+  side_repo m-no-merge-tree-linear
+  H="$(head_of "$R")"
+  sut "$R" EVENT_NAME=pull_request PR_BASE_SHA="$B" PR_HEAD_SHA="$H" PR_COMMITS="$(total "$R" "$B" "$H")" PATH="$(pp "$WORK/oldgit"):$PATH"
+  chk "control: that same git with NO merge in range is not needed: exit 0" '[ $RC -eq 0 ]'
+
+  # stub scanners: the merge-content scan is judged like the main scan (a partial or failed scan of the merge content is never a pass)
+  side_repo m-stub
+  mgx "$R" side src/notes.md "note" "chore: merge with a note"
+  H="$(head_of "$R")"
+  C="$WORK/m-stub-calls"
+  printf '#!/bin/sh\n%s\nn=$(cat "%s" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "%s"\n[ $n -eq 1 ] && { echo "INF 2 commits scanned."; echo "INF no leaks found"; exit 0; }\necho "INF 0 commits scanned."; echo "INF no leaks found"; exit 0\n' \
+    "$CANARY_STUB_PRELUDE" "$C" "$C" > "$WORK/m-stub-zero.sh"
+  chmod +x "$WORK/m-stub-zero.sh"
+  rm -f "$C"
+  sut "$R" EVENT_NAME=pull_request PR_BASE_SHA="$B" PR_HEAD_SHA="$H" PR_COMMITS="$(total "$R" "$B" "$H")" GITLEAKS_BIN="$WORK/m-stub-zero.sh"
+  chk "a scanner that covers the range but reports 0 commits for the merge content: exit 1, 'a partial scan is not a pass'" '[ $RC -eq 1 ] && has "of the content of merge commit" && has "a partial scan is not a pass" && ! has "gitleaks-scan: OK"'
+  printf '#!/bin/sh\n%s\nn=$(cat "%s" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "%s"\n[ $n -eq 1 ] && { echo "INF 2 commits scanned."; echo "INF no leaks found"; exit 0; }\necho "ERR broke"; exit 1\n' \
+    "$CANARY_STUB_PRELUDE" "$C" "$C" > "$WORK/m-stub-error.sh"
+  chmod +x "$WORK/m-stub-error.sh"
+  rm -f "$C"
+  sut "$R" EVENT_NAME=pull_request PR_BASE_SHA="$B" PR_HEAD_SHA="$H" PR_COMMITS="$(total "$R" "$B" "$H")" GITLEAKS_BIN="$WORK/m-stub-error.sh"
+  chk "a scanner that errors on the merge content: exit 1, reason names the merge commit, never OK" '[ $RC -eq 1 ] && has "on the content of merge commit" && ! has "gitleaks-scan: OK"'
+}
+
+# ---- 12. the scanner runs without network (G3) ------------------------------------------------------------------------------------------------
+section_network() {
+  local H N REAL
+  echo "== 12. the scanner never has network access (G3)"
+  N="$(grep -cE '^[[:space:]]*docker run ' "$SUT")"
+  chk "every 'docker run' in the gate uses --network none ($N invocations)" '[ "$N" -ge 2 ] && [ "$(grep -cE "^[[:space:]]*docker run --rm --network none " "$SUT")" = "$N" ]'
+  # a docker wrapper that refuses any container started WITH network access, and otherwise runs the real scanner: a full real scan through it
+  # proves every invocation (canary, range, merge content) is offline and still works offline
+  mkdir -p "$WORK/netguard"
+  REAL="$(command -v docker)"
+  cat > "$WORK/netguard/docker" << EOF
+#!/bin/sh
+if [ "\$1" = run ]; then
+  prev=""; ok=0
+  for a in "\$@"; do [ "\$prev" = "--network" ] && [ "\$a" = none ] && ok=1; prev="\$a"; done
+  [ \$ok -eq 1 ] || { echo "netguard: refused a container WITH network access: \$*" >&2; exit 97; }
+fi
+exec "$REAL" "\$@"
+EOF
+  chmod +x "$WORK/netguard/docker"
+  side_repo net-clean
+  mgx "$R" side src/notes.md "note" "chore: merge with a note"
+  H="$(head_of "$R")"
+  sut "$R" EVENT_NAME=pull_request PR_BASE_SHA="$B" PR_HEAD_SHA="$H" PR_COMMITS="$(total "$R" "$B" "$H")" PATH="$(pp "$WORK/netguard"):$PATH"
+  chk "G3: a full real scan (canary, range and merge content) through a docker that refuses networked containers: exit 0" '[ $RC -eq 0 ] && has "1 add content that was scanned" && ! grep -q netguard "$OUT"'
+  side_repo net-secret
+  mgx "$R" side src/creds.conf "aws_access_key_id = $(fake_secret)" "chore: merge with a key"
+  H="$(head_of "$R")"
+  sut "$R" EVENT_NAME=pull_request PR_BASE_SHA="$B" PR_HEAD_SHA="$H" PR_COMMITS="$(total "$R" "$B" "$H")" PATH="$(pp "$WORK/netguard"):$PATH"
+  chk "G3: offline, a secret is still detected: exit 2" '[ $RC -eq 2 ] && ! grep -q netguard "$OUT"'
+  # a docker that cannot start the container at all (e.g. an unsupported option): the job fails closed, never a silent pass
+  mkdir -p "$WORK/nodocker"
+  printf '#!/bin/sh\necho "docker: Error response from daemon: network none not found." >&2\nexit 125\n' > "$WORK/nodocker/docker"
+  chmod +x "$WORK/nodocker/docker"
+  sut "$R" EVENT_NAME=pull_request PR_BASE_SHA="$B" PR_HEAD_SHA="$H" PR_COMMITS="$(total "$R" "$B" "$H")" PATH="$(pp "$WORK/nodocker"):$PATH"
+  chk "G3: a docker that cannot start the offline container (exit 125): exit 1, 'could not use this config', never OK" '[ $RC -eq 1 ] && has "could not use this config" && ! has "gitleaks-scan: OK"'
 }
 
 echo "### gitleaks-scan.sh tests: image=${IMG:-<none found in the script>}"
@@ -339,6 +574,13 @@ fi
 if [ "${GATE_TEST_ONLY:-}" = config ]; then # a fast run of section 10 alone (used by the mutation sweep); CI runs everything
   section_config_guard
   echo "### gitleaks-scan tests (section 10 only): PASS=$PASS FAIL=$FAIL"
+  [ "$FAIL" -eq 0 ]
+  exit
+fi
+if [ "${GATE_TEST_ONLY:-}" = merges ]; then # a fast run of sections 11 and 12 alone (used by the mutation sweep); CI runs everything
+  section_merges
+  section_network
+  echo "### gitleaks-scan tests (sections 11-12 only): PASS=$PASS FAIL=$FAIL"
   [ "$FAIL" -eq 0 ]
   exit
 fi
@@ -626,6 +868,8 @@ sut "$R" EVENT_NAME=pull_request PR_BASE_SHA="$B" PR_HEAD_SHA="$H" PR_COMMITS=2 
 chk "a missing config file: exit 1, reason 'gitleaks config not found' (never fall back to the default rules silently)" '[ $RC -eq 1 ] && has "gitleaks config not found" && ! has "gitleaks-scan: OK"'
 
 section_config_guard
+section_merges
+section_network
 
 echo "### gitleaks-scan tests: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
