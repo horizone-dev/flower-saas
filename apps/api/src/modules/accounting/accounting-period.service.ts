@@ -3,6 +3,7 @@ import {
   AccountingPeriodRepository,
   type AccountingPeriodRow,
 } from './accounting-period.repository.js';
+import { AccountingCompanyOwnershipRepository } from './accounting-company-ownership.repository.js';
 
 /**
  * Task 3b.1 — thin pass-through over `AccountingPeriodRepository`'s scoped
@@ -14,13 +15,22 @@ import {
  */
 @Injectable()
 export class AccountingPeriodService {
-  constructor(private readonly repo: AccountingPeriodRepository) {}
+  constructor(
+    private readonly repo: AccountingPeriodRepository,
+    private readonly companies: AccountingCompanyOwnershipRepository,
+  ) {}
 
-  create(input: {
+  /**
+   * XT-1: the URL company must belong to the caller's tenant before anything is written — the route guard only
+   * matches the id against the caller's company scope, and RLS / the single-column FK do not catch a foreign
+   * company. Refused exactly like an unknown id (404 `company not found`).
+   */
+  async create(input: {
     companyId: string;
     startDate: Date;
     endDate: Date;
   }): Promise<AccountingPeriodRow> {
+    await this.companies.assertOwnedScoped(input.companyId);
     return this.repo.createScoped(input);
   }
 
