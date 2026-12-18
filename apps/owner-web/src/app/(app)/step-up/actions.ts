@@ -2,20 +2,14 @@
 
 import { redirect } from 'next/navigation';
 import { ApiError, errorMessage, serverApi } from '@/lib/api';
-
-/** only ever return to a path inside this app (never an absolute or protocol-relative URL) */
-function safeNext(next: string): string {
-  return next.startsWith('/') && !next.startsWith('//') && !next.includes('\\')
-    ? next
-    : '/products';
-}
+import { safeInternalPath } from '@/lib/safe-redirect';
 
 export async function stepUpAction(
   _prev: string | undefined,
   formData: FormData,
 ): Promise<string | undefined> {
   const code = String(formData.get('code') ?? '').trim();
-  const next = safeNext(String(formData.get('next') ?? '/products'));
+  const next = safeInternalPath(formData.get('next'));
   if (!/^\d{6}$/.test(code)) return 'Enter the 6-digit code from your authenticator app.';
   try {
     await serverApi().stepUp(code);
