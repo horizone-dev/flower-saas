@@ -574,8 +574,8 @@ async function seed(url: string): Promise<void> {
              ('${PLAN_V}', 'max_sessions_per_user', 20), ('${PLAN_V}', 'max_users', 20);
       INSERT INTO platform_user (id, email, name, "updatedAt") VALUES ('${PLATFORM_USER}', 'admin@flower.test', 'Platform Admin', now());
       INSERT INTO currency (code, exponent, symbol, "nameEn", "nameAr") VALUES ('AED', 2, 'AED', 'UAE Dirham', 'x');
-      INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "updatedAt")
-      VALUES ('AE', 'United Arab Emirates', 'x', 'gcc', 'AED', 'SAT_SUN', true, now());
+      INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "defaultTimezone", "updatedAt")
+      VALUES ('AE', 'United Arab Emirates', 'x', 'gcc', 'AED', 'SAT_SUN', true, 'Asia/Dubai', now());
       INSERT INTO tax_category (key, "nameEn", "nameAr") VALUES ('STANDARD', 'Standard', 'x'), ('ZERO_RATED', 'Zero-rated', 'x'), ('EXEMPT', 'Exempt', 'x')
         ON CONFLICT (key) DO NOTHING;
       INSERT INTO country_tax_config ("countryCode", "effectiveFrom", "effectiveTo", regime, config)

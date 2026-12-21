@@ -333,13 +333,13 @@ async function seed(url: string): Promise<void> {
         ('BHD', 3, 'BHD', 'Bahraini Dinar', 'x'),
         ('OMR', 3, 'OMR', 'Omani Rial', 'x');
 
-      INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "updatedAt") VALUES
-        ('AE', 'United Arab Emirates', 'x', 'gcc', 'AED', 'SAT_SUN', true, now()),
-        ('SA', 'Saudi Arabia', 'x', 'gcc', 'SAR', 'FRI_SAT', true, now()),
-        ('QA', 'Qatar', 'x', 'gcc', 'QAR', 'FRI_SAT', true, now()),
-        ('KW', 'Kuwait', 'x', 'gcc', 'KWD', 'FRI_SAT', true, now()),
-        ('BH', 'Bahrain', 'x', 'gcc', 'BHD', 'FRI_SAT', true, now()),
-        ('OM', 'Oman', 'x', 'gcc', 'OMR', 'FRI_SAT', true, now());
+      INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "defaultTimezone", "updatedAt") VALUES
+        ('AE', 'United Arab Emirates', 'x', 'gcc', 'AED', 'SAT_SUN', true, 'Asia/Dubai', now()),
+        ('SA', 'Saudi Arabia', 'x', 'gcc', 'SAR', 'FRI_SAT', true, 'Asia/Riyadh', now()),
+        ('QA', 'Qatar', 'x', 'gcc', 'QAR', 'FRI_SAT', true, 'Asia/Qatar', now()),
+        ('KW', 'Kuwait', 'x', 'gcc', 'KWD', 'FRI_SAT', true, 'Asia/Kuwait', now()),
+        ('BH', 'Bahrain', 'x', 'gcc', 'BHD', 'FRI_SAT', true, 'Asia/Bahrain', now()),
+        ('OM', 'Oman', 'x', 'gcc', 'OMR', 'FRI_SAT', true, 'Asia/Muscat', now());
 
       INSERT INTO tax_category (key, "nameEn", "nameAr") VALUES
         ('STANDARD', 'Standard', 'x'), ('ZERO_RATED', 'Zero-rated', 'x'), ('EXEMPT', 'Exempt', 'x');

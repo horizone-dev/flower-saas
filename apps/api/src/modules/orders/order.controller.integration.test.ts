@@ -64,8 +64,8 @@ async function seed(url: string): Promise<void> {
       INSERT INTO currency (code, exponent, symbol, "nameEn", "nameAr") VALUES
         ('AED', 2, 'AED', 'x', 'x'), ('KWD', 3, 'KWD', 'x', 'x')
       ON CONFLICT (code) DO NOTHING;
-      INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "updatedAt")
-      VALUES ('AE', 'UAE', 'x', 'gcc', 'AED', 'SAT_SUN', true, now())
+      INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "defaultTimezone", "updatedAt")
+      VALUES ('AE', 'UAE', 'x', 'gcc', 'AED', 'SAT_SUN', true, 'Asia/Dubai', now())
       ON CONFLICT (code) DO NOTHING;
       INSERT INTO country_tax_config (id, "countryCode", "effectiveFrom", regime, config)
       SELECT uuidv7(), 'AE', '2020-01-01', 'VAT',
@@ -2235,8 +2235,8 @@ describe('OrderController (task 3b.3 Checkpoint B, integration)', () => {
         `INSERT INTO currency (code, exponent, symbol, "nameEn", "nameAr") VALUES ('BHD', 3, 'BHD', 'x', 'x') ON CONFLICT (code) DO NOTHING`,
       );
       await sql(
-        `INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "updatedAt")
-         VALUES ('BH', 'Bahrain', 'x', 'gcc', 'BHD', 'SAT_SUN', true, now())
+        `INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "defaultTimezone", "updatedAt")
+         VALUES ('BH', 'Bahrain', 'x', 'gcc', 'BHD', 'SAT_SUN', true, 'Asia/Bahrain', now())
          ON CONFLICT (code) DO NOTHING`,
       );
       await sql(
@@ -9330,8 +9330,8 @@ describe('OrderController (task 3b.3 Checkpoint B, integration)', () => {
           `INSERT INTO currency (code, exponent, symbol, "nameEn", "nameAr") VALUES ('BHD', 3, 'BHD', 'x', 'x') ON CONFLICT (code) DO NOTHING`,
         );
         await sql(
-          `INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "updatedAt")
-           VALUES ('BH', 'Bahrain', 'x', 'gcc', 'BHD', 'SAT_SUN', true, now())
+          `INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "defaultTimezone", "updatedAt")
+           VALUES ('BH', 'Bahrain', 'x', 'gcc', 'BHD', 'SAT_SUN', true, 'Asia/Bahrain', now())
            ON CONFLICT (code) DO NOTHING`,
         );
         await sql(
