@@ -274,6 +274,124 @@ describe('cross-tenant anchor probes (XT-1 class)', () => {
     return res;
   }
 
+  // ── company profile (MVP Task 2b) ────────────────────────────────────────
+  // Explicit coverage for `PATCH /v1/org/companies/:companyId/profile`: the '/v1/org' entry in the cross-tenant suite's
+  // PROBED_PREFIXES only proves the prefix is attacked somewhere, not that THIS route refuses a foreign company. These run
+  // first, while neither company has financial history, so a refusal can never be the seller-identity lock (409).
+  const PROFILE_FIELDS = [
+    'legalNameEn',
+    'legalNameAr',
+    'trn',
+    'crNumber',
+    'registeredAddress',
+  ] as const;
+  const companyRow = async (id: string) =>
+    (
+      await q(
+        `SELECT "tenantId", "legalNameEn", "legalNameAr", trn, "crNumber", "registeredAddress", "countryCode",
+                "defaultCurrency", "accountingTimezone", status, "updatedAt"
+           FROM company WHERE id = $1`,
+        [id],
+      )
+    )[0];
+  /** the stale-write precondition built from a company's CURRENT row — the caller knows the exact values */
+  const exactExpected = (row: Record<string, unknown> | undefined) =>
+    Object.fromEntries(PROFILE_FIELDS.map((k) => [k, (row?.[k] as string | null) ?? null]));
+  const profileAudits = (companyId: string) =>
+    q<{ tenantId: string }>(
+      `SELECT "tenantId" FROM audit_log
+        WHERE action = 'company.profile_updated' AND ("resourceId"::text = $1 OR "companyId"::text = $1)`,
+      [companyId],
+    );
+  const patchProfile = (companyId: string, token: string, body: Record<string, unknown>) =>
+    send('PATCH', `/v1/org/companies/${companyId}/profile`, token, body);
+
+  it('PATCH company profile with A’s company id (CR number, always editable) → 404; B’s own identical edit succeeds; A untouched', async () => {
+    const a0 = await companyRow(A.companyId);
+    const b0 = await companyRow(B.companyId);
+    expect(a0?.['tenantId']).toBe(A.tenantId);
+    expect(b0?.['tenantId']).toBe(B.tenantId);
+    const res = await probe({
+      own: () =>
+        patchProfile(B.companyId, ownerBTok, {
+          crNumber: 'CR-PROBE-1',
+          expected: { crNumber: (b0?.['crNumber'] as string | null) ?? null },
+        }),
+      // B sends A's exact current CR number as the precondition, so only the tenant check can refuse it
+      attack: () =>
+        patchProfile(A.companyId, ownerBTok, {
+          crNumber: 'CR-PROBE-1',
+          expected: { crNumber: (a0?.['crNumber'] as string | null) ?? null },
+        }),
+    });
+    expect(res.statusCode, res.body).toBe(404);
+    expect(code(res)).toBe('NOT_FOUND');
+    expect(await companyRow(A.companyId)).toEqual(a0);
+    expect(await profileAudits(A.companyId)).toEqual([]);
+    // teeth: the positive control really wrote, under B, and was audited under B only
+    expect((await companyRow(B.companyId))?.['crNumber']).toBe('CR-PROBE-1');
+    expect((await profileAudits(B.companyId)).map((r) => r.tenantId)).toEqual([B.tenantId]);
+  });
+
+  it('PATCH company profile: a full seller-identity rewrite of A’s company with A’s exact values as `expected` → the same 404 as a company that does not exist', async () => {
+    const a0 = await companyRow(A.companyId);
+    const b0 = await companyRow(B.companyId);
+    const rewrite = {
+      legalNameEn: 'Hijacked Trading LLC',
+      legalNameAr: 'مختطف',
+      trn: '100000000000099',
+      crNumber: 'CR-HIJACK',
+      registeredAddress: 'Hijack Street 1',
+    };
+    const auditsB = (await profileAudits(B.companyId)).length;
+    const res = await probe({
+      own: () => patchProfile(B.companyId, ownerBTok, { ...rewrite, expected: exactExpected(b0) }),
+      attack: () =>
+        patchProfile(A.companyId, ownerBTok, { ...rewrite, expected: exactExpected(a0) }),
+    });
+    const missing = await patchProfile(randomUUID(), ownerBTok, {
+      ...rewrite,
+      expected: exactExpected(a0),
+    });
+    expect(res.statusCode, res.body).toBe(404);
+    expect(missing.statusCode, missing.body).toBe(404);
+    // indistinguishable: the refusal reveals neither that A's company exists nor any of its values
+    expect(res.json()).toEqual(missing.json());
+    expect(await companyRow(A.companyId)).toEqual(a0);
+    expect(await profileAudits(A.companyId)).toEqual([]);
+    // teeth: B's own rewrite went through (the body is valid; seller identity is not locked yet)
+    const b1 = await companyRow(B.companyId);
+    for (const [k, v] of Object.entries(rewrite)) expect(b1?.[k], k).toBe(v);
+    expect(await profileAudits(B.companyId)).toHaveLength(auditsB + 1);
+  });
+
+  it('company profile reads: B’s company list never includes A’s company, and A’s localization profile (accountingTimezone) is refused like a missing one', async () => {
+    const list = await send('GET', '/v1/org/companies', ownerBTok);
+    expect(list.statusCode, list.body).toBe(200);
+    const ids = (list.json() as { id: string }[]).map((c) => c.id);
+    expect(ids).toContain(B.companyId);
+    expect(ids).not.toContain(A.companyId);
+    const own = await send('GET', `/v1/localization/companies/${B.companyId}`, ownerBTok);
+    expect(own.statusCode, own.body).toBe(200);
+    expect(own.json()).toHaveProperty('accountingTimezone');
+    const foreign = await send('GET', `/v1/localization/companies/${A.companyId}`, ownerBTok);
+    const missing = await send('GET', `/v1/localization/companies/${randomUUID()}`, ownerBTok);
+    expect([403, 404], foreign.body).toContain(foreign.statusCode);
+    expect(foreign.statusCode).toBe(missing.statusCode);
+    expect(foreign.json()).toEqual(missing.json());
+  });
+
+  it('company profile positive: A’s own owner still edits A’s profile after the refused attempts, audited under A', async () => {
+    const a0 = await companyRow(A.companyId);
+    const res = await patchProfile(A.companyId, ownerATok, {
+      crNumber: 'CR-A-OWN',
+      expected: { crNumber: (a0?.['crNumber'] as string | null) ?? null },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect((await companyRow(A.companyId))?.['crNumber']).toBe('CR-A-OWN');
+    expect((await profileAudits(A.companyId)).map((r) => r.tenantId)).toEqual([A.tenantId]);
+  });
+
   // ── accounting ───────────────────────────────────────────────────────────
   it('XT-1: POST accounting period with A’s company id (B’s own valid body) → 404, no period and no audit row anywhere', async () => {
     const res = await probe({
