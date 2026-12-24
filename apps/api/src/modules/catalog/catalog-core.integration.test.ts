@@ -1104,8 +1104,8 @@ async function seed(url: string): Promise<void> {
              ('platform:catalog_capability:manage','PLATFORM','platform','v',1)
       ON CONFLICT (key) DO NOTHING;
       INSERT INTO currency (code, exponent, symbol, "nameEn", "nameAr") VALUES ('AED', 2, 'AED', 'x', 'x');
-      INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "updatedAt")
-      VALUES ('AE', 'UAE', 'x', 'gcc', 'AED', 'SAT_SUN', true, now());
+      INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "defaultTimezone", "updatedAt")
+      VALUES ('AE', 'UAE', 'x', 'gcc', 'AED', 'SAT_SUN', true, 'Asia/Dubai', now());
       INSERT INTO business_type_template (key, version, "nameEn", "nameAr", status, "updatedAt")
       VALUES ('CUSTOM', 1, 'Custom', 'x', 'ACTIVE', now()),
              ('BAKERY_CAKE', 2, 'Bakery', 'x', 'ACTIVE', now());

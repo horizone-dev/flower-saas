@@ -723,8 +723,8 @@ describe('catalog tax-category + rate resolution (task 3.9, integration)', () =>
          VALUES ('XTS', 2, 'XTS', 'x', 'x') ON CONFLICT (code) DO NOTHING`,
       );
       await sql(
-        `INSERT INTO country (code,"nameEn","nameAr",region,"defaultCurrencyCode","weekendModel",active,"updatedAt")
-         VALUES ('TC','Testland','x','gcc','XTS','SAT_SUN',true,now()) ON CONFLICT (code) DO NOTHING`,
+        `INSERT INTO country (code,"nameEn","nameAr",region,"defaultCurrencyCode","weekendModel",active,"defaultTimezone","updatedAt")
+         VALUES ('TC','Testland','x','gcc','XTS','SAT_SUN',true,'Asia/Dubai', now()) ON CONFLICT (code) DO NOTHING`,
       );
       await sql(
         `INSERT INTO country_tax_config ("countryCode","effectiveFrom","effectiveTo","regime")
@@ -840,9 +840,9 @@ describe('catalog tax-category + rate resolution (task 3.9, integration)', () =>
          ON CONFLICT (code) DO NOTHING`,
       );
       await sql(
-        `INSERT INTO country (code,"nameEn","nameAr",region,"defaultCurrencyCode","weekendModel",active,"updatedAt") VALUES
-           ('TX','TZ-rate','x','gcc','XTX','SAT_SUN',true,now()),
-           ('TY','TZ-regime','x','gcc','XTY','SAT_SUN',true,now())
+        `INSERT INTO country (code,"nameEn","nameAr",region,"defaultCurrencyCode","weekendModel",active,"defaultTimezone","updatedAt") VALUES
+           ('TX','TZ-rate','x','gcc','XTX','SAT_SUN',true,'Asia/Dubai', now()),
+           ('TY','TZ-regime','x','gcc','XTY','SAT_SUN',true,'Asia/Dubai', now())
          ON CONFLICT (code) DO NOTHING`,
       );
       await sql(
@@ -1101,10 +1101,10 @@ async function seed(url: string): Promise<void> {
       INSERT INTO currency (code, exponent, symbol, "nameEn", "nameAr") VALUES
         ('AED', 2, 'AED', 'x', 'x'), ('SAR', 2, 'SAR', 'x', 'x'), ('QAR', 2, 'QAR', 'x', 'x')
       ON CONFLICT (code) DO NOTHING;
-      INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "updatedAt")
-      VALUES ('AE', 'UAE', 'x', 'gcc', 'AED', 'SAT_SUN', true, now()),
-             ('SA', 'KSA', 'x', 'gcc', 'SAR', 'FRI_SAT', true, now()),
-             ('QA', 'Qatar', 'x', 'gcc', 'QAR', 'FRI_SAT', true, now())
+      INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "defaultTimezone", "updatedAt")
+      VALUES ('AE', 'UAE', 'x', 'gcc', 'AED', 'SAT_SUN', true, 'Asia/Dubai', now()),
+             ('SA', 'KSA', 'x', 'gcc', 'SAR', 'FRI_SAT', true, 'Asia/Riyadh', now()),
+             ('QA', 'Qatar', 'x', 'gcc', 'QAR', 'FRI_SAT', true, 'Asia/Qatar', now())
       ON CONFLICT (code) DO NOTHING;
       -- tax categories (the 3 seeded platform keys + a REDUCED key with NO AE rate,
       -- used to prove NO_RATE_FOR_CATEGORY)

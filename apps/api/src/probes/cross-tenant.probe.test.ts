@@ -2579,8 +2579,8 @@ async function seed(url: string): Promise<void> {
       ON CONFLICT (key) DO NOTHING;
       INSERT INTO currency (code, exponent, symbol, "nameEn", "nameAr")
       VALUES ('AED', 2, 'AED', 'UAE Dirham', 'درهم إماراتي');
-      INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "updatedAt")
-      VALUES ('AE', 'United Arab Emirates', 'الإمارات العربية المتحدة', 'gcc', 'AED', 'SAT_SUN', true, now());
+      INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "defaultTimezone", "updatedAt")
+      VALUES ('AE', 'United Arab Emirates', 'الإمارات العربية المتحدة', 'gcc', 'AED', 'SAT_SUN', true, 'Asia/Dubai', now());
       -- minimal AE fiscal reference so the localization company read resolves a
       -- regime (task 2.7 / 2.8 probe positive control). Full GCC data lives in
       -- packages/db/prisma/gcc-reference-data.ts and its own test.
