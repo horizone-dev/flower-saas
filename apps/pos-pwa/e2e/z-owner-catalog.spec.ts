@@ -135,8 +135,13 @@ test('the owner sets up a product in Owner Web and the cashier sells it in the P
 
   // ── …and back ──
   await o.getByTestId('stock-row-Peony').getByRole('button', { name: 'Mark available' }).click();
+  // the save must be confirmed before the till reloads (the previous notice reads "Marked unavailable…", so it cannot match)
+  await expect(o.getByTestId('flash-ok')).toContainText('Marked available');
+  await expect(row).toContainText('Available'); // re-read from the API; case-sensitive, so "Unavailable" never matches
+  await expect(row.getByRole('button', { name: 'Mark unavailable', exact: true })).toBeVisible();
   await p.goto('/sell');
   await expect(p.getByTestId('tile-Peony')).toContainText('12.00');
+  await expect(p.getByTestId('tile-Peony')).toBeEnabled();
 
   // ── customers ──
   await o.goto('/customers');
