@@ -26,6 +26,10 @@ export const AUDITABLE_ACTIONS = {
 
   // ── org ────────────────────────────────────────────────────────────────
   'company.created': { resourceType: 'company', security: false },
+  // MVP Task 2b — the legal identity printed on tax documents (legal names, TRN, CR number, address), audited with the exact
+  // old and new values. NOT in security_event: that view is a fixed SQL definition (latest: migration 20260906130000) and
+  // Task 2b may not add a migration — surfacing it there is a separately proposed view change (see the Task 2b report).
+  'company.profile_updated': { resourceType: 'company', security: false },
   'branch.created': { resourceType: 'branch', security: false },
   'branch_setting.changed': { resourceType: 'branch_setting', security: false },
   'pos_terminal.created': { resourceType: 'pos_terminal', security: false },

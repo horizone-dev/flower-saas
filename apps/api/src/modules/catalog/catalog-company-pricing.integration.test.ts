@@ -1277,10 +1277,10 @@ async function seed(url: string): Promise<void> {
       ON CONFLICT (key) DO NOTHING;
       INSERT INTO currency (code, exponent, symbol, "nameEn", "nameAr") VALUES
         ('AED', 2, 'AED', 'x', 'x'), ('SAR', 2, 'SAR', 'x', 'x'), ('KWD', 3, 'KWD', 'x', 'x');
-      INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "updatedAt")
-      VALUES ('AE', 'UAE', 'x', 'gcc', 'AED', 'SAT_SUN', true, now()),
-             ('SA', 'KSA', 'x', 'gcc', 'SAR', 'FRI_SAT', true, now()),
-             ('KW', 'Kuwait', 'x', 'gcc', 'KWD', 'FRI_SAT', true, now());
+      INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "defaultTimezone", "updatedAt")
+      VALUES ('AE', 'UAE', 'x', 'gcc', 'AED', 'SAT_SUN', true, 'Asia/Dubai', now()),
+             ('SA', 'KSA', 'x', 'gcc', 'SAR', 'FRI_SAT', true, 'Asia/Riyadh', now()),
+             ('KW', 'Kuwait', 'x', 'gcc', 'KWD', 'FRI_SAT', true, 'Asia/Kuwait', now());
       INSERT INTO business_type_template (key, version, "nameEn", "nameAr", status, "updatedAt")
       VALUES ('CUSTOM', 1, 'Custom', 'x', 'ACTIVE', now());
       INSERT INTO business_type_template_capability ("templateKey","capabilityKey",enabled,"updatedAt")

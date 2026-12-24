@@ -83,6 +83,7 @@ export class LocalizationService {
       currency: await this.currencyDtoFor(country.defaultCurrencyCode),
       taxRegime: country.taxRegime,
       weekendModel: country.weekendModel,
+      accountingTimezone: company.accountingTimezone,
       resolvedAt: at.toISOString(),
     };
   }

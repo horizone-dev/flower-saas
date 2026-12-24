@@ -165,8 +165,8 @@ export async function seedReference(pool: pg.Pool): Promise<void> {
     VALUES ('${PLATFORM_USER}', 'admin-g@flower.test', 'Platform Admin', now());
     INSERT INTO currency (code, exponent, symbol, "nameEn", "nameAr") VALUES
       ('AED', 2, 'AED', 'x', 'x') ON CONFLICT (code) DO NOTHING;
-    INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "updatedAt")
-    VALUES ('AE', 'UAE', 'x', 'gcc', 'AED', 'SAT_SUN', true, now()) ON CONFLICT (code) DO NOTHING;
+    INSERT INTO country (code, "nameEn", "nameAr", region, "defaultCurrencyCode", "weekendModel", active, "defaultTimezone", "updatedAt")
+    VALUES ('AE', 'UAE', 'x', 'gcc', 'AED', 'SAT_SUN', true, 'Asia/Dubai', now()) ON CONFLICT (code) DO NOTHING;
     INSERT INTO country_tax_config (id, "countryCode", "effectiveFrom", regime, config)
     SELECT uuidv7(), 'AE', '2020-01-01', 'VAT',
            '{"priceTaxMode":"TAX_EXCLUSIVE","roundingScope":"LINE","roundingMode":"HALF_UP"}'::jsonb
