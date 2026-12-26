@@ -4,13 +4,13 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { MeAccess } from '@flower/api-client';
 import {
-  posApi,
   getAccessToken,
   bootstrapSession,
   signOut as endSession,
   errorMessage,
   ApiError,
 } from '@/lib/auth';
+import { authed } from '@/lib/api';
 
 function scopeText(scope: 'ALL' | string[]): string {
   return scope === 'ALL' ? 'ALL' : scope.length ? scope.join(', ') : 'none';
@@ -32,20 +32,11 @@ export default function MyAccessPage() {
         return;
       }
       try {
-        const data = await posApi().meAccess();
+        // an expired access token is refreshed once (shared with any other call); a refresh outage surfaces as an error, not a sign-out
+        const data = await authed((a) => a.meAccess());
         if (!cancelled) setAccess(data);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
-          // access token expired mid-session — one refresh + retry
-          if (await bootstrapSession()) {
-            try {
-              const data = await posApi().meAccess();
-              if (!cancelled) setAccess(data);
-              return;
-            } catch {
-              /* fall through to sign-out */
-            }
-          }
           await endSession();
           if (!cancelled) router.replace('/login');
           return;

@@ -45,20 +45,96 @@ export const posApi = (): ApiClient => makeClient(true);
 /** Unauthenticated client — for login and the cookie-based refresh. */
 export const anonApi = (): ApiClient => makeClient(false);
 
-/** Exchange the HttpOnly refresh cookie for a fresh in-memory access token.
- *  Returns false when there is no valid cookie (i.e. not signed in). */
-export async function bootstrapSession(): Promise<boolean> {
+/**
+ * The outcome of one refresh attempt:
+ * - `ok`: a new access token is in memory;
+ * - `ended`: the API refused the refresh cookie (missing, expired, revoked or reused), so the session is over;
+ * - `unavailable`: the refresh never got an answer (network failure, 5xx). The session may still be fine, so nothing is cleared;
+ *   `error` is what to show the cashier instead of signing them out.
+ */
+export type RefreshOutcome =
+  { kind: 'ok' } | { kind: 'ended' } | { kind: 'unavailable'; error: unknown };
+
+/** The Web Locks name every POS tab of this origin uses, so two tabs never rotate the shared refresh cookie at the same time. */
+export const REFRESH_LOCK_NAME = 'flower-pos-auth-refresh';
+
+/**
+ * The refresh in flight in THIS tab, shared by every caller (single flight). The API's refresh tokens rotate and a reused token revokes the
+ * whole token family ("session ended for security reasons"), so two parallel refreshes with the same cookie would sign the cashier out.
+ */
+let inFlight: Promise<RefreshOutcome> | null = null;
+
+/** Bumped by `signOut`: a refresh that started before the sign-out and finishes after it must not put a token back in memory. */
+let sessionGeneration = 0;
+
+/**
+ * A 401 normally means the access token was missing, expired or invalid (the API's auth guard answers `UNAUTHENTICATED`): refresh and try again.
+ * These 401 codes are instead the API's answer about the request itself and must NOT be replayed: a wrong step-up code (`MFA_FAILED`) would be
+ * checked twice and burn a refresh rotation, and the auth endpoints' own refusals (`LOGIN_FAILED`, `REFRESH_*`) cannot be fixed by refreshing.
+ */
+export function isTokenExpiry(err: unknown): boolean {
+  if (!(err instanceof ApiError) || err.status !== 401) return false;
+  const c = err.code;
+  return !(c === 'LOGIN_FAILED' || c.startsWith('MFA_') || c.startsWith('REFRESH_'));
+}
+
+/** The API's answers about the refresh cookie itself: 400 REFRESH_MISSING, 401 REFRESH_INVALID / REFRESH_REUSED, 403 CSRF_BLOCKED. */
+function refreshRefused(err: unknown): boolean {
+  return (
+    err instanceof ApiError && (err.status === 400 || err.status === 401 || err.status === 403)
+  );
+}
+
+/** Run `fn` while holding the cross-tab refresh lock, where the browser has the Web Locks API (every supported browser); otherwise just run it. */
+function withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = (globalThis as { navigator?: { locks?: LockManager } }).navigator?.locks;
+  if (locks && typeof locks.request === 'function') {
+    // the DOM typing nests the callback's promise (`Promise<Promise<T>>`); at runtime it is already flat, `.then` unwraps the type
+    return locks.request(REFRESH_LOCK_NAME, { mode: 'exclusive' }, fn).then((r) => r);
+  }
+  return fn();
+}
+
+/** `generation`: the sign-out generation when the refresh was REQUESTED (it may wait for another tab's lock before it runs) */
+async function refreshOnce(generation: number): Promise<RefreshOutcome> {
   try {
+    // Inside the lock the cookie is whatever the LAST refresh (in any tab) left behind, so this rotates an unused token.
     const res = await anonApi().refresh();
+    if (generation !== sessionGeneration) return { kind: 'ended' }; // signed out meanwhile: drop the token
     if (res.status === 'ok' && res.accessToken) {
       accessToken = res.accessToken;
-      return true;
+      return { kind: 'ok' };
     }
-  } catch {
-    /* no / expired cookie */
+    accessToken = null;
+    return { kind: 'ended' };
+  } catch (err) {
+    if (refreshRefused(err)) {
+      if (generation === sessionGeneration) accessToken = null;
+      return { kind: 'ended' };
+    }
+    // No usable answer (network failure, 5xx, a gateway's 408 / 429): keep whatever token we have and let the caller report the failure.
+    return { kind: 'unavailable', error: err };
   }
-  accessToken = null;
-  return false;
+}
+
+/**
+ * Refresh the in-memory access token from the HttpOnly cookie. Concurrent callers in the same tab share ONE request, and tabs take turns
+ * through the Web Locks API, so the rotating refresh cookie is never presented twice.
+ */
+export function refreshSession(): Promise<RefreshOutcome> {
+  if (!inFlight) {
+    const generation = sessionGeneration;
+    inFlight = withRefreshLock(() => refreshOnce(generation)).finally(() => {
+      inFlight = null;
+    });
+  }
+  return inFlight;
+}
+
+/** Exchange the HttpOnly refresh cookie for a fresh in-memory access token.
+ *  Returns false when there is no valid cookie (i.e. not signed in) or the API could not be reached. */
+export async function bootstrapSession(): Promise<boolean> {
+  return (await refreshSession()).kind === 'ok';
 }
 
 /** End the session: revoke server-side (session + refresh family) + clear the
@@ -67,10 +143,19 @@ export async function bootstrapSession(): Promise<boolean> {
 export async function signOut(): Promise<void> {
   try {
     if (!accessToken) await bootstrapSession();
-    if (accessToken) await posApi().logout();
+    if (accessToken) {
+      try {
+        await posApi().logout();
+      } catch (err) {
+        // an expired in-memory token: refresh once (shared with any refresh in flight) so the revoke still reaches the server
+        if (!isTokenExpiry(err)) throw err;
+        if ((await refreshSession()).kind === 'ok') await posApi().logout();
+      }
+    }
   } catch {
     /* best effort — the cookie also expires on its own */
   }
+  sessionGeneration += 1;
   accessToken = null;
   // the collection receipts kept for reprinting belong to the session that made them
   clearCollections(sessionKeyValueStore());

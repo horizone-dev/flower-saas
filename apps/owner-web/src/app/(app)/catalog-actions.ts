@@ -5,6 +5,7 @@ import { redirect } from 'next/navigation';
 import { ApiError, errorMessage, serverApi } from '@/lib/api';
 import { parseMoneyInput, slugify, vatActivationBlocker } from '@/lib/catalog-forms';
 import { ownerOrg, rethrowRedirect } from '@/lib/org';
+import { safeInternalPath } from '@/lib/safe-redirect';
 
 /**
  * Owner Web catalog / stock / customer WRITES. Every action calls the real guarded API route (the API decides permission, scope, versions,
@@ -15,7 +16,10 @@ const key = (): string => `ow-${randomUUID()}`;
 const str = (f: FormData, n: string): string => String(f.get(n) ?? '').trim();
 const num = (f: FormData, n: string): number => Number(str(f, n));
 
-async function run(back: string, fn: () => Promise<string | void>): Promise<never> {
+async function run(target: string, fn: () => Promise<string | void>): Promise<never> {
+  // every target is built from posted form fields (`back`, or an `id` inside `/products/${id}`), so it goes through the shared SEC-OR-1 helper
+  // (an unsafe value falls back to /products)
+  const back = safeInternalPath(target);
   let ok: string | undefined;
   let error: string | undefined;
   try {
@@ -157,7 +161,7 @@ export async function taxCategoryAction(form: FormData): Promise<void> {
 }
 
 export async function availabilityAction(form: FormData): Promise<void> {
-  const back = str(form, 'back') || '/stock';
+  const back = str(form, 'back') || '/stock'; // validated by run()
   await run(back, async () => {
     const available = str(form, 'available') === 'true';
     await serverApi().setBranchAvailability(
