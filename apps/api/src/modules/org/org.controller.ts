@@ -1,21 +1,90 @@
-import { Body, Controller, Get, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { z } from 'zod';
 import { RequirePermission } from '../../common/auth/require-permission.decorator.js';
 import { ScopedParam } from '../../common/auth/pipeline.decorators.js';
 import { ZodBody } from '../../common/validation/zod-body.js';
-import { OrgRepository } from './org.repository.js';
+import { requireUuidParam } from '../../common/validation/uuid-param.js';
+import {
+  canonicalTrn,
+  COMPANY_PROFILE_FIELDS,
+  OrgRepository,
+  type CompanyProfilePatch,
+} from './org.repository.js';
 import { OrgService } from './org.service.js';
 
 const companySchema = z.object({
   legalNameEn: z.string().min(1).max(200),
   legalNameAr: z.string().max(200).optional(),
   crNumber: z.string().max(60).optional(),
-  trn: z.string().max(60).optional(),
+  // the same canonical letter case as the profile route (an Oman TRN is stored as OM…, never om…)
+  trn: z.string().max(60).overwrite(canonicalTrn).optional(),
   registeredAddress: z.string().max(500).optional(),
   // The fiscal source of truth (correction 4) — required so no company is ever
   // created without a resolvable currency/tax profile (task 2.7).
   countryCode: z.string().length(2),
 });
+/** line breaks as LF whatever the client sends (a browser textarea submits CRLF) — before trim and the length check */
+const toLf = (v: string) => v.replace(/\r\n?/g, '\n');
+
+/** an optional text field that may be cleared: LF line breaks, trimmed (plus an optional canonical form); blank → null */
+const clearableText = (max: number, canonical: (v: string) => string = (v) => v) =>
+  z
+    .string()
+    .overwrite(toLf)
+    .overwrite(canonical)
+    .trim()
+    .max(max)
+    .nullable()
+    .optional()
+    .transform((v) => (v === '' ? null : v));
+
+/**
+ * The stale-write precondition: the previous value of each field being changed, as the client last read it (`null` or
+ * blank = it was empty). Compared — never stored — so the bound is generous; normalised like the field itself.
+ */
+const companyProfileExpectedSchema = z
+  .object({
+    legalNameEn: clearableText(1000),
+    legalNameAr: clearableText(1000),
+    trn: clearableText(1000, canonicalTrn),
+    crNumber: clearableText(1000),
+    registeredAddress: clearableText(1000),
+  })
+  .strict();
+
+const changedProfileKeys = (o: Record<string, unknown>) =>
+  COMPANY_PROFILE_FIELDS.filter((k) => o[k] !== undefined);
+
+/**
+ * MVP Task 2b — `PATCH /org/companies/:companyId/profile`. STRICT: an unknown key (countryCode, defaultCurrency,
+ * accountingTimezone, status, fiscalConfig, tenantId, …) is a 400, so the company's country and currency can never be
+ * changed through this route. Same length limits as company create. At least one field. `expected` is REQUIRED and
+ * holds the previous value of exactly the fields being changed (see `OrgRepository.updateCompanyProfile`): a stale
+ * one is `409 COMPANY_PROFILE_CONFLICT`. A TRN is stored with its letters in upper case (`om…` → `OM…`).
+ */
+const companyProfileSchema = z
+  .object({
+    legalNameEn: z.string().overwrite(toLf).trim().min(1).max(200).optional(),
+    legalNameAr: clearableText(200),
+    trn: clearableText(60, canonicalTrn),
+    crNumber: clearableText(60),
+    registeredAddress: clearableText(500),
+    expected: companyProfileExpectedSchema,
+  })
+  .strict()
+  .refine((o) => changedProfileKeys(o).length > 0, { message: 'at least one field is required' })
+  .refine(
+    (o) => {
+      const changed = changedProfileKeys(o);
+      const given = Object.keys(o.expected);
+      return given.length === changed.length && changed.every((k) => given.includes(k));
+    },
+    {
+      message: 'expected must hold the previous value of exactly the fields being changed',
+      path: ['expected'],
+    },
+  );
+
 const branchSchema = z.object({
   companyId: z.string().uuid(),
   name: z.string().min(1).max(120),
@@ -56,6 +125,30 @@ export class OrgController {
   @RequirePermission('settings:tenant:manage')
   createCompany(@Body(new ZodBody(companySchema)) dto: z.infer<typeof companySchema>) {
     return this.org.createCompany(dto);
+  }
+
+  /**
+   * MVP Task 2b — update the company profile. `settings:tenant:manage` is a step-up permission
+   * (`STEP_UP_PERMISSIONS`), so the policy engine demands a fresh step-up; `@ScopedParam` applies the caller's company
+   * scope; the repository re-checks tenant ownership inside the RLS transaction (XT-1) — a foreign or unknown id is
+   * the same 404. The id is validated first, with a fixed message that never echoes it.
+   */
+  @Patch('companies/:companyId/profile')
+  @RequirePermission('settings:tenant:manage')
+  @ScopedParam({ company: 'companyId' })
+  updateCompanyProfile(
+    @Param('companyId') companyId: string,
+    @Body(new ZodBody(companyProfileSchema)) dto: z.infer<typeof companyProfileSchema>,
+  ) {
+    const patch: CompanyProfilePatch = {};
+    const expected: CompanyProfilePatch = {};
+    for (const key of COMPANY_PROFILE_FIELDS) {
+      const value = dto[key];
+      if (value === undefined) continue;
+      (patch as Record<string, unknown>)[key] = value;
+      (expected as Record<string, unknown>)[key] = dto.expected[key] ?? null;
+    }
+    return this.repo.updateCompanyProfile(requireUuidParam(companyId), patch, expected);
   }
 
   @Get('branches')

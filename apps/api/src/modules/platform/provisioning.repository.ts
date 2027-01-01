@@ -5,6 +5,7 @@ import { DbService } from '../../common/data/index.js';
 import { AuditWriter } from '../../common/audit/audit.writer.js';
 import { OutboxWriter } from '../../common/audit/outbox.writer.js';
 import { DomainError } from '../../common/errors/domain-error.js';
+import { assertValidIanaTimezone } from '../accounting/posting-date.js';
 import { SYSTEM_ROLE_TEMPLATES } from './system-roles.js';
 import { applyBusinessTypeTemplate } from './catalog-capability.repository.js';
 
@@ -28,6 +29,34 @@ export interface ProvisionInput {
   entitlements: { moduleKey: string; enabled: boolean }[];
   limits: { limitKey: string; value: bigint }[];
   actorPlatformUserId: string | null;
+}
+
+/**
+ * MVP Task 2b — the accounting timezone a newly provisioned company is stamped with: the country's
+ * `defaultTimezone`, which must be present and a valid IANA zone by the project's one validator
+ * (`assertValidIanaTimezone`, reused, never duplicated). Anything else is `422 COUNTRY_TIMEZONE_NOT_CONFIGURED`;
+ * the message names the country code only (reference data, not caller input) and never echoes the stored value.
+ */
+export function provisioningTimezoneOf(country: {
+  code: string;
+  defaultTimezone: string | null;
+}): string {
+  const tz = country.defaultTimezone;
+  const refuse = (): never => {
+    throw new DomainError(
+      'COUNTRY_TIMEZONE_NOT_CONFIGURED',
+      `country "${country.code}" has no valid timezone configured, so a company cannot be provisioned in it`,
+      422,
+    );
+  };
+  if (typeof tz !== 'string' || tz.trim() === '' || tz.trim() !== tz) return refuse();
+  try {
+    assertValidIanaTimezone(tz);
+  } catch (err) {
+    if (err instanceof DomainError) return refuse();
+    throw err;
+  }
+  return tz;
 }
 
 export interface ProvisionResult {
@@ -132,6 +161,12 @@ export class ProvisioningRepository {
             422,
           );
         }
+        // MVP Task 2b — fail closed: the company's accounting timezone is seeded from this same country row, so a
+        // country without a valid one would create a company that cannot post (ACCOUNTING_TIMEZONE_NOT_CONFIGURED)
+        // with nothing in the setup flow able to detect why. Refused here, inside the provisioning transaction, so
+        // the tenant / roles / limits already written above roll back with it — nothing is written and nothing is
+        // cached as an idempotent result.
+        const accountingTimezone = provisioningTimezoneOf(country);
 
         await tx.company.create({
           data: {
@@ -145,7 +180,7 @@ export class ProvisioningRepository {
             // Provisioning-default reference data only (Country.defaultTimezone) —
             // Company.accountingTimezone is the sole financial-posting authority
             // from this point on.
-            accountingTimezone: country.defaultTimezone,
+            accountingTimezone,
             fiscalConfig: {},
             status: 'ACTIVE',
           },

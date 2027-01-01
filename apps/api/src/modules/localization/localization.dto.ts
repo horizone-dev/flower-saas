@@ -64,6 +64,9 @@ export interface CompanyLocalizationProfileDto {
   currency: CurrencyDto;
   taxRegime: TaxRegimeDto;
   weekendModel: string;
+  /** MVP Task 2b — `Company.accountingTimezone` exactly as stored (the SOLE financial-posting timezone). `null` means
+   *  not configured yet: posting fails closed until an Accounting Setup action sets it — never a silent default. */
+  accountingTimezone: string | null;
   resolvedAt: string;
 }
 

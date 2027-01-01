@@ -4,6 +4,7 @@ import { AccountRepository } from './account.repository.js';
 import { AccountService } from './account.service.js';
 import { AccountingPeriodRepository } from './accounting-period.repository.js';
 import { AccountingPeriodService } from './accounting-period.service.js';
+import { AccountingCompanyOwnershipRepository } from './accounting-company-ownership.repository.js';
 import { CompanyFinancialConfigRepository } from './company-financial-config.repository.js';
 import { PostingEngineService } from './posting-engine.service.js';
 import { AccountingController } from './accounting.controller.js';
@@ -23,6 +24,7 @@ import { AccountingController } from './accounting.controller.js';
     AccountService,
     AccountingPeriodRepository,
     AccountingPeriodService,
+    AccountingCompanyOwnershipRepository,
     CompanyFinancialConfigRepository,
     PostingEngineService,
     SystemClock,

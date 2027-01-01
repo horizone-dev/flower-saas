@@ -44,6 +44,8 @@ export interface CompanyProfileRow {
   countryCode: string | null;
   defaultCurrency: string | null;
   fiscalConfig: unknown;
+  /** Task 2b — the company's financial-posting timezone (IANA), read as stored; null = not configured yet */
+  accountingTimezone: string | null;
 }
 
 /**
@@ -224,7 +226,13 @@ export class LocalizationRepository extends ScopedRepository {
     const company = await this.scoped((tx: ScopedTx) =>
       tx.company.findUnique({
         where: { id: companyId },
-        select: { id: true, countryCode: true, defaultCurrency: true, fiscalConfig: true },
+        select: {
+          id: true,
+          countryCode: true,
+          defaultCurrency: true,
+          fiscalConfig: true,
+          accountingTimezone: true,
+        },
       }),
     );
     if (!company) throw new NotFoundError('company');
