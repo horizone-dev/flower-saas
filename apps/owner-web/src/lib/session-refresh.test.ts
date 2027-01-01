@@ -244,3 +244,65 @@ describe('ROTATION_GRACE_MS', () => {
     expect(ROTATION_GRACE_MS).toBeLessThanOrEqual(15_000);
   });
 });
+
+describe('createSessionRefresher.withSource: where a result came from (the proxy redirects only a fresh rotation)', () => {
+  function setup(answer: 'ok' | 'refused' = 'ok') {
+    let clock = 0;
+    let seq = 0;
+    const refresh = vi.fn(async (rt: string) => {
+      await new Promise((r) => setTimeout(r, 10));
+      if (answer === 'refused') throw new ApiError(401, 'REFRESH_INVALID', 'x');
+      seq += 1;
+      return { status: 'ok' as const, accessToken: `access-${seq}`, refreshToken: `${rt}>r${seq}` };
+    });
+    const refresher = createSessionRefresher({ refresh, now: () => clock, graceMs: 10_000 });
+    return { refresh, refresher, tick: (ms: number) => (clock += ms) };
+  }
+
+  it('the request that starts the API call is "rotated"; requests sharing it while it is in flight are "joined"', async () => {
+    const { refresh, refresher } = setup();
+    const [a, b, c] = await Promise.all([
+      refresher.withSource('rt-0', 'acc'),
+      refresher.withSource('rt-0', 'acc'),
+      refresher('rt-0', 'acc'),
+    ]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(a.source).toBe('rotated');
+    expect(b.source).toBe('joined');
+    expect(a.result).toEqual({ kind: 'ok', accessToken: 'access-1', refreshToken: 'rt-0>r1' });
+    expect(b.result).toEqual(a.result);
+    expect(c).toEqual(a.result); // the plain call is unchanged
+  });
+
+  it('a request served from a FINISHED rotation inside the grace window is "grace" (its browser has not stored the new cookies)', async () => {
+    const { refresh, refresher, tick } = setup();
+    await refresher.withSource('rt-0', 'acc');
+    tick(9_999);
+    const late = await refresher.withSource('rt-0', 'acc');
+    expect(late.source).toBe('grace');
+    expect(late.result).toEqual({ kind: 'ok', accessToken: 'access-1', refreshToken: 'rt-0>r1' });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    tick(2);
+    expect((await refresher.withSource('rt-0', 'acc')).source).toBe('rotated'); // past the window: the API again
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('a request with no access cookie is "unshared": its own API call, nothing reused', async () => {
+    const { refresh, refresher } = setup();
+    const [x, y] = await Promise.all([
+      refresher.withSource('rt-0'),
+      refresher.withSource('rt-0', ''),
+    ]);
+    expect(x.source).toBe('unshared');
+    expect(y.source).toBe('unshared');
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('a refused rotation is never kept: the next request is "rotated" again', async () => {
+    const { refresh, refresher } = setup('refused');
+    const first = await refresher.withSource('rt-0', 'acc');
+    expect(first).toEqual({ result: { kind: 'ended' }, source: 'rotated' });
+    expect((await refresher.withSource('rt-0', 'acc')).source).toBe('rotated');
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+});

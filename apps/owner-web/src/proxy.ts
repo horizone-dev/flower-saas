@@ -3,10 +3,17 @@ import { createApiClient } from '@flower/api-client';
 import {
   ACCESS_COOKIE,
   REFRESH_COOKIE,
+  REFRESH_HOP_COOKIE,
   accessCookieOptions,
   refreshCookieOptions,
+  refreshHopCookieOptions,
 } from '@/lib/session-cookies';
-import { accessTokenNeedsRefresh, createSessionRefresher } from '@/lib/session-refresh';
+import {
+  accessTokenNeedsRefresh,
+  createSessionRefresher,
+  type RefreshSource,
+} from '@/lib/session-refresh';
+import { isDocumentNavigation, sameOriginTarget } from '@/lib/refresh-redirect';
 
 /**
  * Keep the owner signed in past the API's 10-minute access-token lifetime (C-2). Before a page render or server action, if the access token is
@@ -19,6 +26,22 @@ import { accessTokenNeedsRefresh, createSessionRefresher } from '@/lib/session-r
  * - Every server action still checks its own API answer (401 → /login), per Next's guidance not to rely on the proxy for authorization.
  * - `/login` is skipped: it is a statically prerendered page that Next marks publicly cacheable, and the sign-in action sets its own cookies.
  *   Every response on which this proxy sets or clears a session cookie is marked `private, no-store`, so no shared cache can keep it.
+ *
+ * Rotate before render (`lib/refresh-redirect.ts`): for a top-level PAGE NAVIGATION the rotated cookies are delivered on a `307` to the same
+ * path and query (the query as Next hands it to the proxy: re-serialised, e.g. `%20` → `+`) instead of on the rendered page, so the browser
+ * holds them before the page or any of its requests exist. The redirect is skipped — and the refresh happens in place, as for every other
+ * request — when any loop guard trips:
+ *   1. the request already carries the hop marker (it IS the follow-up of a redirect);
+ *   2. the result came from the grace window (this browser sent the old cookies after the rotation: it did not store the last ones);
+ *   3. the new access token already counts as expiring on this host's clock (the follow-up would refresh again);
+ *   4. the request's own path and query are not a provably safe same-origin target.
+ * A browser that keeps the redirect's cookies comes back with a fresh access token, which guard 3 guarantees, so its follow-up is not
+ * refreshed at all. Guard 1 matters when a refresh is needed again while the marker is alive: the browser kept the new refresh cookie but
+ * dropped the access cookie, or another navigation needs a refresh within the marker's 20 seconds. A browser that keeps none of the
+ * redirect's cookies but sent an access cookie comes back with the old pair and is stopped by guard 2, so it still gets its page. One that
+ * sent NO access cookie (a returning owner whose 12-hour access cookie has gone) is not shared through the grace window: if it keeps nothing
+ * from the redirect, its follow-up replays the spent refresh token, which the API treats as reuse — the session ends and the owner is sent
+ * to sign in, never looped (before this change the same browser was ended on its next request instead).
  */
 
 function baseUrl(): string {
@@ -49,8 +72,9 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   if (!accessTokenNeedsRefresh(access, Math.floor(Date.now() / 1000))) return NextResponse.next();
 
   // bound to the access cookie sent alongside: only the same browser's requests share a rotation (see session-refresh.ts)
-  const result = await refreshSession(refreshToken, access ?? '');
+  const { result, source } = await refreshSession.withSource(refreshToken, access ?? '');
   if (result.kind === 'unavailable') return NextResponse.next();
+  const hopped = request.cookies.has(REFRESH_HOP_COOKIE);
 
   if (result.kind === 'ended') {
     request.cookies.delete(ACCESS_COOKIE);
@@ -68,6 +92,16 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
       maxAge: 0,
       expires: new Date(0),
     });
+    if (hopped) clearHop(res);
+    return noStore(res);
+  }
+
+  const target = redirectTarget(request, source, result.accessToken, hopped);
+  if (target) {
+    const res = NextResponse.redirect(target, 307);
+    res.cookies.set(ACCESS_COOKIE, result.accessToken, accessCookieOptions());
+    res.cookies.set(REFRESH_COOKIE, result.refreshToken, refreshCookieOptions());
+    res.cookies.set(REFRESH_HOP_COOKIE, '1', refreshHopCookieOptions());
     return noStore(res);
   }
 
@@ -76,7 +110,31 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   const res = NextResponse.next({ request: { headers: request.headers } });
   res.cookies.set(ACCESS_COOKIE, result.accessToken, accessCookieOptions());
   res.cookies.set(REFRESH_COOKIE, result.refreshToken, refreshCookieOptions());
+  if (hopped) clearHop(res);
   return noStore(res);
+}
+
+/** where to send a page navigation so its rotated cookies arrive before the page renders, or null to refresh in place (see the loop guards) */
+function redirectTarget(
+  request: NextRequest,
+  source: RefreshSource,
+  accessToken: string,
+  hopped: boolean,
+): URL | null {
+  if (!isDocumentNavigation(request)) return null;
+  if (hopped) return null;
+  if (source === 'grace') return null;
+  if (accessTokenNeedsRefresh(accessToken, Math.floor(Date.now() / 1000))) return null;
+  return sameOriginTarget(request.nextUrl);
+}
+
+/** same Expires-date reason as the session cookies above: Next drops a falsy `maxAge: 0` when it re-reads the proxy's cookies */
+function clearHop(res: NextResponse): void {
+  res.cookies.set(REFRESH_HOP_COOKIE, '', {
+    ...refreshHopCookieOptions(),
+    maxAge: 0,
+    expires: new Date(0),
+  });
 }
 
 export const config = {

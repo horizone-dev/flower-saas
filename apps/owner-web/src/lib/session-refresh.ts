@@ -70,9 +70,24 @@ interface Entry {
   expiresAt?: number;
 }
 
+/**
+ * Where a result came from:
+ * - `rotated`: this request made the API call;
+ * - `joined`: it shared a call still in flight (another tab, or a parallel request of the same page);
+ * - `grace`: it was handed a FINISHED rotation inside the grace window — so its browser still sent the old cookies after the new ones were
+ *   issued (a straggler, or a browser that did not store them);
+ * - `unshared`: no access cookie was sent, so nothing was shared and the request made its own API call.
+ */
+export type RefreshSource = 'rotated' | 'joined' | 'grace' | 'unshared';
+
 export interface SessionRefresher {
   /** `boundTo`: the access cookie sent with the refresh cookie (or '' when there is none) — part of the cache key */
   (refreshToken: string, boundTo?: string): Promise<SessionRefreshResult>;
+  /** the same call (same single flight, same grace window), also saying where the result came from */
+  withSource(
+    refreshToken: string,
+    boundTo?: string,
+  ): Promise<{ result: SessionRefreshResult; source: RefreshSource }>;
   /** test hook: the cache keys (hashes), to prove the raw token is never stored */
   __keysForTest(): string[];
 }
@@ -103,9 +118,12 @@ export function createSessionRefresher(opts: {
     }
   }
 
-  const refresher = ((refreshToken: string, boundTo = '') => {
+  function lookup(
+    refreshToken: string,
+    boundTo: string,
+  ): { promise: Promise<SessionRefreshResult>; source: RefreshSource } {
     // nothing to bind to: no sharing at all, so a copied refresh token alone can never join another request's rotation
-    if (boundTo === '') return attempt(refreshToken);
+    if (boundTo === '') return { promise: attempt(refreshToken), source: 'unshared' };
     const t = now();
     for (const [k, e] of entries)
       if (e.expiresAt !== undefined && e.expiresAt <= t) entries.delete(k);
@@ -115,7 +133,9 @@ export function createSessionRefresher(opts: {
       .update(boundTo)
       .digest('hex');
     const hit = entries.get(key);
-    if (hit) return hit.promise;
+    // only a successful rotation is ever given an `expiresAt` (a refused one is deleted), so a settled hit is a grace-window reuse
+    if (hit)
+      return { promise: hit.promise, source: hit.expiresAt === undefined ? 'joined' : 'grace' };
 
     const entry: Entry = { promise: attempt(refreshToken) };
     entries.set(key, entry);
@@ -131,8 +151,15 @@ export function createSessionRefresher(opts: {
       if (r.kind !== 'ok' || graceMs <= 0) entries.delete(key);
       else entry.expiresAt = now() + graceMs;
     });
-    return entry.promise;
-  }) as SessionRefresher;
+    return { promise: entry.promise, source: 'rotated' };
+  }
+
+  const refresher = ((refreshToken: string, boundTo = '') =>
+    lookup(refreshToken, boundTo).promise) as SessionRefresher;
+  refresher.withSource = async (refreshToken: string, boundTo = '') => {
+    const { promise, source } = lookup(refreshToken, boundTo);
+    return { result: await promise, source };
+  };
   refresher.__keysForTest = () => [...entries.keys()];
   return refresher;
 }
